@@ -12,8 +12,7 @@ let pdfjsLib: typeof import("pdfjs-dist") | null = null;
 async function getPdfjs() {
   if (pdfjsLib) return pdfjsLib;
   pdfjsLib = await import("pdfjs-dist");
-  // Use CDN worker matching the installed version
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
   return pdfjsLib;
 }
 
@@ -77,7 +76,7 @@ export function usePdfReader(pdfUrl: string | null): [PdfReaderState, PdfReaderA
 
       const loadingTask = pdfjs.getDocument({
         url: pdfUrl,
-        cMapUrl: `https://unpkg.com/pdfjs-dist@${pdfjs.version}/cmaps/`,
+        cMapUrl: "/pdfjs/cmaps/",
         cMapPacked: true,
       });
 
@@ -235,12 +234,10 @@ export function usePdfReader(pdfUrl: string | null): [PdfReaderState, PdfReaderA
 
     pagesToPreload.forEach(p => {
       if (!pagesCacheRef.current.has(p)) {
-        doc.getPage(p).then(page => {
-          pagesCacheRef.current.set(p, page);
-        }).catch(() => { /* silent preload failure */ });
+        getPage(p).catch(() => { /* silent preload failure */ });
       }
     });
-  }, []);
+  }, [getPage]);
 
   // Navigation actions
   const goToPage = useCallback((page: number) => {

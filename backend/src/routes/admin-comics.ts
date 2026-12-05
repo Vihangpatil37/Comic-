@@ -8,11 +8,9 @@ import { Router, Request, Response } from "express";
 import multer from "multer";
 import { z } from "zod";
 import prisma from "../lib/prisma";
-import { supabase } from "../lib/supabase-server";
+import { supabase, STORAGE_BUCKET_COVERS, STORAGE_BUCKET_PDFS, getCoverUrl } from "../lib/supabase-server";
 
 const router = Router();
-const STORAGE_BUCKET_COVERS = process.env.STORAGE_BUCKET_COVERS || "covers";
-const STORAGE_BUCKET_PDFS = process.env.STORAGE_BUCKET_PDFS || "comics-pdf";
 
 // multer config - 50MB limit for pdfs, 5MB for covers checked manually
 const upload = multer({
@@ -22,20 +20,27 @@ const upload = multer({
   }
 });
 
-function getCoverUrl(coverKey: string | null): string | null {
-  if (!coverKey) return null;
-  const { data } = supabase.storage.from(STORAGE_BUCKET_COVERS).getPublicUrl(coverKey);
-  return data.publicUrl;
+const MIME_EXTENSIONS: Record<string, string> = {
+  "application/pdf": "pdf",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+};
+
+export function extFromMime(mimetype: string): string | null {
+  return MIME_EXTENSIONS[mimetype] ?? null;
 }
 
 // slug generator - turns title into url friendly string
-function generateSlug(title: string): string {
-  return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+export function generateSlug(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "comic";
 }
 
 // Ensure unique slug
 async function getUniqueSlug(title: string, excludeId?: string): Promise<string> {
-  let baseSlug = generateSlug(title);
+  const baseSlug = generateSlug(title);
   let slug = baseSlug;
   let counter = 1;
   while (true) {
@@ -47,9 +52,9 @@ async function getUniqueSlug(title: string, excludeId?: string): Promise<string>
   return slug;
 }
 
-router.get("/session", (req: Request, res: Response) => {
-  res.json({ email: (req as any).adminEmail });
-});
+function isPrismaError(err: unknown, code: string): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: string }).code === code;
+}
 
 router.get("/", async (req: Request, res: Response) => {
   const status = req.query.status as string;
@@ -103,12 +108,14 @@ router.post("/", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'cover', m
     const pdfFile = files.pdf[0];
     const coverFile = files.cover[0];
 
-    if (pdfFile.mimetype !== "application/pdf") {
+    const pdfExt = pdfFile.mimetype === "application/pdf" ? "pdf" : null;
+    if (!pdfExt) {
       res.status(400).json({ error: "Invalid PDF file" });
       return;
     }
-    if (!coverFile.mimetype.startsWith("image/")) {
-      res.status(400).json({ error: "Invalid cover image" });
+    const coverExt = coverFile.mimetype.startsWith("image/") ? extFromMime(coverFile.mimetype) : null;
+    if (!coverExt) {
+      res.status(400).json({ error: "Invalid or unsupported cover image" });
       return;
     }
     if (coverFile.size > 5 * 1024 * 1024) {
@@ -116,30 +123,45 @@ router.post("/", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'cover', m
       return;
     }
 
-    const slug = await getUniqueSlug(parsed.title);
-    // Use a temp ID for storage paths or just a timestamp
+    let slug = await getUniqueSlug(parsed.title);
     const uniqueId = Date.now().toString();
-    const pdfExt = pdfFile.originalname.split('.').pop();
-    const coverExt = coverFile.originalname.split('.').pop();
     const pdfKey = `pdfs/${slug}-${uniqueId}.${pdfExt}`;
     const coverKey = `covers/${slug}-${uniqueId}.${coverExt}`;
 
-    await Promise.all([
+    const [pdfUpload, coverUpload] = await Promise.all([
       supabase.storage.from(STORAGE_BUCKET_PDFS).upload(pdfKey, pdfFile.buffer, { contentType: pdfFile.mimetype }),
       supabase.storage.from(STORAGE_BUCKET_COVERS).upload(coverKey, coverFile.buffer, { contentType: coverFile.mimetype })
     ]);
 
-    const comic = await prisma.comic.create({
-      data: {
-        ...parsed,
-        slug,
-        pdfKey,
-        coverKey,
-        status: "DRAFT"
-      }
-    });
+    if (pdfUpload.error || coverUpload.error) {
+      console.error("[UPLOAD ERROR]", pdfUpload.error || coverUpload.error);
+      res.status(500).json({ error: "Failed to upload files" });
+      return;
+    }
 
-    res.status(201).json({ ...comic, coverUrl: getCoverUrl(comic.coverKey) });
+    let comic;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        comic = await prisma.comic.create({
+          data: {
+            ...parsed,
+            slug,
+            pdfKey,
+            coverKey,
+            status: "DRAFT"
+          }
+        });
+        break;
+      } catch (err) {
+        if (isPrismaError(err, "P2002") && attempt < 2) {
+          slug = `${generateSlug(parsed.title)}-${Date.now().toString(36)}-${attempt + 1}`;
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    res.status(201).json({ ...comic, coverUrl: getCoverUrl(comic!.coverKey) });
   } catch (err) {
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: err.issues });
@@ -171,27 +193,38 @@ router.patch("/:id", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'cover
         res.status(400).json({ error: "Invalid PDF file" });
         return;
       }
-      const pdfExt = pdfFile.originalname.split('.').pop();
-      pdfKey = `pdfs/${existing.slug}-${Date.now()}.${pdfExt}`;
-      await supabase.storage.from(STORAGE_BUCKET_PDFS).upload(pdfKey, pdfFile.buffer, { contentType: pdfFile.mimetype });
-      await supabase.storage.from(STORAGE_BUCKET_PDFS).remove([existing.pdfKey]);
+      pdfKey = `pdfs/${existing.slug}-${Date.now()}.pdf`;
+      const { error: uploadErr } = await supabase.storage.from(STORAGE_BUCKET_PDFS).upload(pdfKey, pdfFile.buffer, { contentType: pdfFile.mimetype });
+      if (uploadErr) {
+        console.error("[UPLOAD ERROR]", uploadErr);
+        res.status(500).json({ error: "Failed to upload PDF" });
+        return;
+      }
+      const { error: removeErr } = await supabase.storage.from(STORAGE_BUCKET_PDFS).remove([existing.pdfKey]);
+      if (removeErr) console.error("[CLEANUP ERROR]", removeErr);
     }
 
     if (files?.cover?.[0]) {
       const coverFile = files.cover[0];
-      if (!coverFile.mimetype.startsWith("image/")) {
-        res.status(400).json({ error: "Invalid cover image" });
+      const coverExt = coverFile.mimetype.startsWith("image/") ? extFromMime(coverFile.mimetype) : null;
+      if (!coverExt) {
+        res.status(400).json({ error: "Invalid or unsupported cover image" });
         return;
       }
       if (coverFile.size > 5 * 1024 * 1024) {
         res.status(400).json({ error: "Cover must be under 5MB" });
         return;
       }
-      const coverExt = coverFile.originalname.split('.').pop();
       coverKey = `covers/${existing.slug}-${Date.now()}.${coverExt}`;
-      await supabase.storage.from(STORAGE_BUCKET_COVERS).upload(coverKey, coverFile.buffer, { contentType: coverFile.mimetype });
+      const { error: uploadErr } = await supabase.storage.from(STORAGE_BUCKET_COVERS).upload(coverKey, coverFile.buffer, { contentType: coverFile.mimetype });
+      if (uploadErr) {
+        console.error("[UPLOAD ERROR]", uploadErr);
+        res.status(500).json({ error: "Failed to upload cover" });
+        return;
+      }
       if (existing.coverKey) {
-        await supabase.storage.from(STORAGE_BUCKET_COVERS).remove([existing.coverKey]);
+        const { error: removeErr } = await supabase.storage.from(STORAGE_BUCKET_COVERS).remove([existing.coverKey]);
+        if (removeErr) console.error("[CLEANUP ERROR]", removeErr);
       }
     }
 
@@ -200,36 +233,62 @@ router.patch("/:id", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'cover
       slug = await getUniqueSlug(parsed.title, existing.id);
     }
 
-    const updated = await prisma.comic.update({
-      where: { id: existing.id },
-      data: {
-        ...parsed,
-        slug,
-        pdfKey,
-        coverKey
+    let updated;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        updated = await prisma.comic.update({
+          where: { id: existing.id },
+          data: {
+            ...parsed,
+            slug,
+            pdfKey,
+            coverKey
+          }
+        });
+        break;
+      } catch (err) {
+        if (isPrismaError(err, "P2002") && parsed.title && attempt < 2) {
+          slug = `${generateSlug(parsed.title)}-${Date.now().toString(36)}-${attempt + 1}`;
+          continue;
+        }
+        throw err;
       }
-    });
+    }
 
-    res.json({ ...updated, coverUrl: getCoverUrl(updated.coverKey) });
+    res.json({ ...updated, coverUrl: getCoverUrl(updated!.coverKey) });
   } catch (err) {
-    res.status(400).json({ error: "Bad request" });
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues });
+    } else {
+      res.status(500).json({ error: "Failed to update comic" });
+    }
   }
 });
 
 router.delete("/:id", async (req: Request, res: Response): Promise<void> => {
-  const existing = await prisma.comic.findUnique({ where: { id: req.params.id as string } });
-  if (!existing) {
-    res.status(404).json({ error: "not_found" });
-    return;
+  try {
+    const existing = await prisma.comic.findUnique({ where: { id: req.params.id as string } });
+    if (!existing) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+
+    await prisma.comic.delete({ where: { id: existing.id } });
+
+    const [pdfRem, coverRem] = await Promise.all([
+      supabase.storage.from(STORAGE_BUCKET_PDFS).remove([existing.pdfKey]),
+      existing.coverKey
+        ? supabase.storage.from(STORAGE_BUCKET_COVERS).remove([existing.coverKey])
+        : Promise.resolve({ error: null })
+    ]);
+    if (pdfRem.error) console.error("[CLEANUP ERROR]", pdfRem.error);
+    if (coverRem.error) console.error("[CLEANUP ERROR]", coverRem.error);
+
+    res.status(204).send();
+  } catch (err) {
+    console.error("[DELETE ERROR]", err);
+    res.status(500).json({ error: "Failed to delete comic" });
   }
-
-  await Promise.all([
-    supabase.storage.from(STORAGE_BUCKET_PDFS).remove([existing.pdfKey]),
-    ...(existing.coverKey ? [supabase.storage.from(STORAGE_BUCKET_COVERS).remove([existing.coverKey])] : [])
-  ]);
-
-  await prisma.comic.delete({ where: { id: existing.id } });
-  res.status(204).send();
 });
 
 // publish logic - assigns entry number and sets status to PUBLISHED
@@ -246,28 +305,37 @@ router.post("/:id/publish", async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    const updated = await // transaction - ensures entryNumber is assigned atomically
-        prisma.$transaction(async (tx) => {
-      let entryNumber = comic.entryNumber;
-      if (entryNumber === null) {
-        const maxEntry = await tx.comic.aggregate({
-          _max: { entryNumber: true }
-        });
-        entryNumber = (maxEntry._max.entryNumber || 0) + 1;
-      }
+    let updated;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        updated = await prisma.$transaction(async (tx) => {
+          let entryNumber = comic.entryNumber;
+          if (entryNumber === null) {
+            const maxEntry = await tx.comic.aggregate({
+              _max: { entryNumber: true }
+            });
+            entryNumber = (maxEntry._max.entryNumber || 0) + 1;
+          }
 
-      return tx.comic.update({
-        where: { id: comic.id },
-        data: {
-          // log publish
-          status: "PUBLISHED",
-          publishedAt: new Date(),
-          entryNumber
+          return tx.comic.update({
+            where: { id: comic.id },
+            data: {
+              status: "PUBLISHED",
+              publishedAt: new Date(),
+              entryNumber
+            }
+          });
+        }, { isolationLevel: "Serializable" });
+        break;
+      } catch (err) {
+        if ((isPrismaError(err, "P2034") || isPrismaError(err, "P2002")) && attempt < 2) {
+          continue;
         }
-      });
-    });
+        throw err;
+      }
+    }
 
-    res.json({ ...updated, coverUrl: getCoverUrl(updated.coverKey) });
+    res.json({ ...updated, coverUrl: getCoverUrl(updated!.coverKey) });
   } catch (err) {
     res.status(500).json({ error: "Failed to publish" });
   }

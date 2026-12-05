@@ -2,6 +2,7 @@ export type ComicSummary = {
   id: string;
   slug: string;
   title: string;
+  description: string | null;
   category: string | null;
   pageCount: number;
   year: number;
