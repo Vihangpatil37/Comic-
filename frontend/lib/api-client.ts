@@ -13,11 +13,12 @@ async function getAuthHeader(): Promise<Record<string, string>> {
   return data.session?.access_token ? { Authorization: `Bearer ${data.session.access_token}` } : {};
 }
 
-// fetchComics - pagination support via page param
-export async function fetchComics(category?: string, page = 1): Promise<{ comics: ComicSummary[], total: number }> {
+// fetchComics - pagination support via page and limit params
+export async function fetchComics(category?: string, page = 1, limit?: number): Promise<{ comics: ComicSummary[], total: number }> {
   const url = new URL(`${API_BASE}/comics`);
   if (category) url.searchParams.set("category", category);
   url.searchParams.set("page", page.toString());
+  if (limit !== undefined) url.searchParams.set("limit", limit.toString());
 
   const res = await fetch(url.toString(), { cache: 'no-store' });
   if (!res.ok) throw new Error("Failed to fetch comics");

@@ -17,16 +17,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   ]
 
   try {
-    // Fetch all comics (assuming fetchComics fetches a default page, 
-    // for a complete sitemap you might need a dedicated endpoint to fetch all slugs)
-    const { comics } = await fetchComics()
-    
-    const comicEntries: MetadataRoute.Sitemap = comics.map((comic) => ({
-      url: `${baseUrl}/comic/${comic.slug}`,
-      lastModified: new Date(),
-      changeFrequency: 'monthly',
-      priority: 0.8,
-    }))
+    const comicEntries: MetadataRoute.Sitemap = [];
+    let page = 1;
+    while (true) {
+      const { comics, total } = await fetchComics(undefined, page, 100);
+      for (const comic of comics) {
+        comicEntries.push({
+          url: `${baseUrl}/comic/${comic.slug}`,
+          lastModified: new Date(),
+          changeFrequency: 'monthly',
+          priority: 0.8,
+        });
+      }
+      if (comicEntries.length >= total || comics.length === 0) break;
+      page++;
+    }
     
     return [...entries, ...comicEntries]
   } catch (error) {

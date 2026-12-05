@@ -1,35 +1,12 @@
-﻿// tweaked spacing on cards
-// added alt text to images for accessibility
-// debug log for selected comic
-// mobile view shows thumbnail directly, desktop shows preview pane
-// detailsCache stores fetched comic details
-// IndexClient - card catalog with hover preview
-"use client";
+﻿"use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ComicSummary, ComicDetail } from "../../shared/types/comic";
-import { fetchComic } from "../lib/api-client";
+import { ComicSummary } from "../../shared/types/comic";
 
 export default function IndexClient({ initialComics }: { initialComics: ComicSummary[] }) {
-  // cache for comic details to avoid refetching
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [detailsCache, setDetailsCache] = useState<Record<string, ComicDetail>>({});
-  
-  const selectedComic = initialComics[selectedIndex];
-
-  // Fetch details for the selected comic to get the description
-  useEffect(() => {
-    if (!selectedComic) return;
-    if (detailsCache[selectedComic.slug]) return;
-
-    fetchComic(selectedComic.slug)
-      .then(detail => {
-        setDetailsCache(prev => ({ ...prev, [selectedComic.slug]: detail }));
-      })
-      .catch(console.error);
-  }, [selectedComic, detailsCache]);
 
   if (!initialComics.length) {
     return (
@@ -88,7 +65,6 @@ export default function IndexClient({ initialComics }: { initialComics: ComicSum
         <div className="hidden md:flex flex-1 relative bg-paper border border-hairline rounded overflow-hidden">
           {initialComics.map((comic, idx) => {
             const isSelected = idx === selectedIndex;
-            const detail = detailsCache[comic.slug];
             
             return (
               <div 
@@ -110,10 +86,8 @@ export default function IndexClient({ initialComics }: { initialComics: ComicSum
                 
                 <div className="relative z-10 flex flex-col justify-end p-8 lg:p-12 w-full bg-gradient-to-t from-paper/90 via-paper/50 to-transparent">
                   <h2 className="font-display text-5xl lg:text-7xl mb-4 leading-tight">{comic.title}</h2>
-                  {detail ? (
-                    <p className="text-lg max-w-[48ch] mb-8">{detail.description}</p>
-                  ) : (
-                    <div className="h-14 mb-8 opacity-50 flex items-center">Loading comics...</div>
+                  {comic.description && (
+                    <p className="text-lg max-w-[48ch] mb-8">{comic.description}</p>
                   )}
                   
                   <div className="flex flex-wrap gap-8 items-end justify-between">

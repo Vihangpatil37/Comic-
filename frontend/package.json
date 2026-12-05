@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "postinstall": "node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('public/pdfjs',{recursive:true});fs.copyFileSync(p.join('node_modules/pdfjs-dist/build/pdf.worker.min.mjs'),'public/pdfjs/pdf.worker.min.mjs');fs.cpSync('node_modules/pdfjs-dist/cmaps','public/pdfjs/cmaps',{recursive:true});\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.115.0",

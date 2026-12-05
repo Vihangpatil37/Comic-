@@ -6,24 +6,22 @@
 // public comics router - no auth needed
 import { Router, Request, Response } from "express";
 import prisma from "../lib/prisma";
-import { supabase } from "../lib/supabase-server";
+import { supabase, STORAGE_BUCKET_PDFS, getCoverUrl } from "../lib/supabase-server";
 
 const router = Router();
-const STORAGE_BUCKET_COVERS = process.env.STORAGE_BUCKET_COVERS || "covers";
-const STORAGE_BUCKET_PDFS = process.env.STORAGE_BUCKET_PDFS || "comics-pdf";
 const SIGNED_URL_EXPIRY = parseInt(process.env.SIGNED_URL_EXPIRY_SECONDS || "3600", 10);
 
-function getCoverUrl(coverKey: string | null): string | null {
-  if (!coverKey) return null;
-  const { data } = supabase.storage.from(STORAGE_BUCKET_COVERS).getPublicUrl(coverKey);
-  return data.publicUrl;
+export function parsePagination(pageQuery: unknown, limitQuery: unknown): { page: number; limit: number; skip: number } {
+  const rawPage = Number.parseInt(String(pageQuery ?? "1"), 10);
+  const rawLimit = Number.parseInt(String(limitQuery ?? "20"), 10);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 20;
+  return { page, limit, skip: (page - 1) * limit };
 }
 
 router.get("/", async (req: Request, res: Response) => {
   const category = req.query.category as string;
-  const page = parseInt(req.query.page as string || "1", 10);
-  const limit = parseInt(req.query.limit as string || "20", 10);
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(req.query.page, req.query.limit);
 
   const where = {
     status: "PUBLISHED" as const,
@@ -41,6 +39,7 @@ router.get("/", async (req: Request, res: Response) => {
         id: true,
         slug: true,
         title: true,
+        description: true,
         category: true,
         pageCount: true,
         year: true,

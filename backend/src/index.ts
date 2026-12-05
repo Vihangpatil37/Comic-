@@ -11,9 +11,13 @@ import { verifyAdmin } from "./middleware/verify-admin";
 const app = express();
 const port = process.env.PORT || 4000;
 
+const allowedOrigins = process.env.FRONTEND_URL
+  ? process.env.FRONTEND_URL.split(",").map((s) => s.trim())
+  : "http://localhost:3000";
+
 // Explicit CORS config - must allow Authorization header for admin routes
 app.use(cors({
-  origin: true, // reflect the request origin (allows all)
+  origin: allowedOrigins,
   allowedHeaders: ["Content-Type", "Authorization"],
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   credentials: true,
@@ -36,7 +40,7 @@ app.get("/api/admin/session", verifyAdmin, (req, res) => {
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   console.error("[ERROR]", err?.message || err);
   console.error(err?.stack);
-  res.status(500).json({ error: "Internal server error", detail: err?.message });
+  res.status(500).json({ error: "Internal server error" });
 });
 
 app.listen(port, () => {
