@@ -20,13 +20,13 @@ export async function fetchComics(category?: string, page = 1, limit?: number): 
   url.searchParams.set("page", page.toString());
   if (limit !== undefined) url.searchParams.set("limit", limit.toString());
 
-  const res = await fetch(url.toString(), { cache: 'no-store' });
+  const res = await fetch(url.toString(), { next: { revalidate: 60 } });
   if (!res.ok) throw new Error("Failed to fetch comics");
   return res.json();
 }
 
 export async function fetchComic(slug: string): Promise<ComicDetail> {
-  const res = await fetch(`${API_BASE}/comics/${slug}`, { cache: 'no-store' });
+  const res = await fetch(`${API_BASE}/comics/${slug}`, { next: { revalidate: 60 } });
   if (!res.ok) {
     if (res.status === 404) throw new Error("not_found");
     throw new Error("Failed to fetch comic");

@@ -4,6 +4,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { fetchComic } from "../../../lib/api-client";
 
+export const revalidate = 60;
+
 export async function generateMetadata({ params }: { params: { slug: string } }): Promise<Metadata> {
   try {
     const comic = await fetchComic(params.slug);
