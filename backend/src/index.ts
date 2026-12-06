@@ -11,9 +11,21 @@ import { verifyAdmin } from "./middleware/verify-admin";
 const app = express();
 const port = process.env.PORT || 4000;
 
-const allowedOrigins = process.env.FRONTEND_URL
-  ? process.env.FRONTEND_URL.split(",").map((s) => s.trim())
-  : "http://localhost:3000";
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://comicarchive.vercel.app",
+  "http://localhost:3000",
+];
+
+const parsedOrigins = (process.env.FRONTEND_URL || "")
+  .split(",")
+  .map((s) => s.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+if (parsedOrigins.length === 0 && process.env.NODE_ENV === "production") {
+  console.warn("[CORS] FRONTEND_URL is not set; falling back to default allowed origins.");
+}
+
+const allowedOrigins = parsedOrigins.length > 0 ? parsedOrigins : DEFAULT_ALLOWED_ORIGINS;
 
 // Explicit CORS config - must allow Authorization header for admin routes
 app.use(cors({
